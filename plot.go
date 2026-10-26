@@ -104,5 +104,10 @@ func (h *Helicorder) Plot(date time.Time, workers, maxSamples int, scaleFactor, 
 		}
 	}
 
+	// Add expands the axes to fit the data. Restore the configured time span
+	// so line rendering clips amplitudes outside the Y-axis range.
+	h.plotCtx.Y.Min = 0
+	h.plotCtx.Y.Max = (time.Hour.Minutes() / h.minutesTickSpan.Minutes()) * h.hoursTickSpan.Hours()
+
 	return nil
 }
