@@ -1,9 +1,10 @@
 module github.com/bclswl0827/heligo
 
-go 1.23.0
+go 1.25.0
 
 require (
 	github.com/bclswl0827/mseedio v1.2.2
+	golang.org/x/image v0.39.0
 	gonum.org/v1/plot v0.16.0
 )
 
@@ -16,6 +17,5 @@ require (
 	github.com/campoy/embedmd v1.0.0 // indirect
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
 	github.com/pmezard/go-difflib v1.0.0 // indirect
-	golang.org/x/image v0.25.0 // indirect
-	golang.org/x/text v0.23.0 // indirect
+	golang.org/x/text v0.36.0 // indirect
 )

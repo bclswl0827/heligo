@@ -2,57 +2,28 @@ package heligo
 
 import (
 	"errors"
+	"reflect"
 	"time"
-
-	"gonum.org/v1/plot"
-	"gonum.org/v1/plot/plotter"
 )
 
-func New(dataProvider DataProvider, hoursTickSpan, minutesTickSpan time.Duration) (Helicorder, error) {
-	if minutesTickSpan.Minutes() == 0 {
-		return Helicorder{}, errors.New("set minutesTickSpan field to zero is not allowed")
-	}
-	if minutesTickSpan.Minutes() >= 60 {
-		return Helicorder{}, errors.New("set minutesTickSpan field to greater than 60 minutes is not allowed")
-	}
-	if int(hoursTickSpan.Minutes())%int(minutesTickSpan.Minutes()) != 0 {
-		return Helicorder{}, errors.New("only ticks of a multiple of minutesTickSpan field are allowed for hoursTickSpan field")
-	}
-	if hoursTickSpan.Hours() > 24 {
-		return Helicorder{}, errors.New("set hoursTickSpan field to greater than 24 hours is not allowed")
-	}
+var errUninitialized = errors.New("heligo: initialize Helicorder with New")
 
-	heli := Helicorder{
-		hoursTickSpan:   hoursTickSpan,
-		minutesTickSpan: minutesTickSpan,
-		dataProvider:    dataProvider,
-		plotCtx:         plot.New(),
+// New accepts a BlockDataProvider, StreamingDataProvider or DataProvider,
+// in that order of preference.
+func New(dataProvider Metadata, hoursTickSpan, minutesTickSpan time.Duration) (Helicorder, error) {
+	if v := reflect.ValueOf(dataProvider); v.Kind() == reflect.Pointer && v.IsNil() {
+		return Helicorder{}, errors.New("nil data provider")
 	}
-	heli.plotCtx.Add(plotter.NewGrid())
-
-	// Set title styles
-	heli.plotCtx.Title.TextStyle.Font.Size = 20
-	heli.plotCtx.Title.TextStyle.YAlign = -1.2
-	heli.plotCtx.Title.TextStyle.Font.Variant = "Mono"
-
-	// Set Y-axis styles
-	heli.plotCtx.Y.Label.Text = "TIME (UTC)"
-	heli.plotCtx.Y.Label.TextStyle.Font.Size = 16
-	heli.plotCtx.Y.Label.TextStyle.YAlign = -0.2
-	heli.plotCtx.Y.Label.Padding = -1
-	heli.plotCtx.Y.Label.TextStyle.Font.Variant = "Mono"
-	heli.plotCtx.Y.Min = 0
-	heli.plotCtx.Y.Max = (time.Hour.Minutes() / minutesTickSpan.Minutes()) * hoursTickSpan.Hours()
-	heli.plotCtx.Y.Tick.Marker = hourTickMarker{hoursTickSpan, minutesTickSpan}
-
-	// Set X-axis styles
-	heli.plotCtx.X.Label.Text = "TIME (MINUTES)"
-	heli.plotCtx.X.Label.TextStyle.Font.Size = 16
-	heli.plotCtx.X.Label.TextStyle.YAlign = -0.1
-	heli.plotCtx.X.Label.Padding = 5
-	heli.plotCtx.X.Label.TextStyle.Font.Variant = "Mono"
-	heli.plotCtx.X.Min = 0
-	heli.plotCtx.X.Max = minutesTickSpan.Minutes()
-
-	return heli, nil
+	switch dataProvider.(type) {
+	case BlockDataProvider, StreamingDataProvider, DataProvider:
+	default:
+		return Helicorder{}, errors.New("provider must implement StreamBlocks, StreamPlotData or GetPlotData")
+	}
+	if minutesTickSpan < time.Minute || minutesTickSpan >= time.Hour || minutesTickSpan%time.Minute != 0 || time.Hour%minutesTickSpan != 0 {
+		return Helicorder{}, errors.New("row span must be a whole number of minutes below 60 dividing one hour")
+	}
+	if hoursTickSpan < time.Hour || hoursTickSpan > 24*time.Hour || hoursTickSpan%time.Hour != 0 {
+		return Helicorder{}, errors.New("plot span must be 1-24 whole hours")
+	}
+	return Helicorder{dataProvider: dataProvider, hoursTickSpan: hoursTickSpan, minutesTickSpan: minutesTickSpan}, nil
 }

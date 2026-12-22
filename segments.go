@@ -1,49 +1,30 @@
 package heligo
 
 import (
-	"fmt"
 	"image/color"
+	"math"
 	"time"
 
-	"gonum.org/v1/plot/plotter"
-	"gonum.org/v1/plot/vg"
+	"github.com/bclswl0827/heligo/internal/render"
 )
 
-func (h *Helicorder) getPlotSegments(dataArr []PlotData, maxSamples, currentRow int, scaleFactor, lineWidth float64, lineColor color.Color) ([]*plotter.Line, error) {
-	var lines []*plotter.Line
+type line = render.Line
 
-	// Helper function to create and append a line segment
-	appendLine := func(lineData []PlotData) error {
-		if len(lineData) > 0 {
-			xyPoints, err := h.getPlotPoints(lineData, maxSamples, currentRow, scaleFactor)
-			if err != nil {
-				return fmt.Errorf("failed to get plot points: %w", err)
-			}
-			line := &plotter.Line{
-				XYs:       xyPoints,
-				LineStyle: plotter.DefaultLineStyle,
-			}
-			line.LineStyle.Width = vg.Length(lineWidth)
-			line.LineStyle.Color = lineColor
-			lines = append(lines, line)
+func (s *rowSampler) lines(row int, opts PlotOptions, c color.Color) []line {
+	s.flush()
+	ratio := opts.ScaleFactor / math.MaxInt32
+	s.xy = append(s.xy[:0], make([]render.Point, len(s.points))...)
+	s.output = s.output[:0]
+	for i := 0; i < len(s.points); {
+		seg := s.points[i].segment
+		mean := s.means[seg].value()
+		start := i
+		for i < len(s.points) && s.points[i].segment == seg {
+			p := s.points[i]
+			s.xy[i] = render.Point{X: float64(p.offset) / float64(time.Minute), Y: float64(row) + (p.value-mean)*ratio}
+			i++
 		}
-		return nil
+		s.output = append(s.output, line{XYs: s.xy[start:i:i], Color: c, Width: opts.LineWidth})
 	}
-
-	segmentStart := 0
-	for i := 1; i < len(dataArr); i++ {
-		// Create new segment if the time difference is greater than 1 second
-		if dataArr[i].Time.Sub(dataArr[i-1].Time) >= time.Second {
-			if err := appendLine(dataArr[segmentStart:i]); err != nil {
-				return nil, err
-			}
-			segmentStart = i
-		}
-	}
-
-	if err := appendLine(dataArr[segmentStart:]); err != nil {
-		return nil, err
-	}
-
-	return lines, nil
+	return s.output
 }

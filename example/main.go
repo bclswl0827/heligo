@@ -1,45 +1,39 @@
 package main
 
 import (
+	"context"
 	"log"
-	"runtime"
+	"os"
 	"time"
 
 	"github.com/bclswl0827/heligo"
-	"github.com/bclswl0827/mseedio"
 )
 
 func main() {
-	log.Println("loading miniseed file...")
-	var mseed mseedio.MiniSeedData
-	err := mseed.Read("testdata.mseed")
-	if err != nil {
-		panic(err)
+	if err := run(); err != nil {
+		log.Fatal(err)
 	}
+}
 
-	log.Println("creating helicorder context...")
-	heli, err := heligo.New(&dataProviderImpl{&mseed}, 24*time.Hour, 15*time.Minute)
-	if err != nil {
-		panic(err)
+func run() error {
+	path := "testdata.mseed"
+	if len(os.Args) > 1 {
+		path = os.Args[1]
 	}
-
-	log.Println("drawing plot...")
-	err = heli.Plot(mseed.StartTime, runtime.NumCPU()*2, 10000, 500, 1, nil) // Set colorScheme to nil to use default color scheme
+	f, err := os.Open(path)
 	if err != nil {
-		panic(err)
+		return err
 	}
-
-	log.Println("saving plot...")
-	err = heli.Save(1000, "out.svg")
+	defer f.Close()
+	provider := &dataProviderImpl{reader: f}
+	if err := provider.next(); err != nil {
+		return err
+	}
+	heli, err := heligo.New(provider, 24*time.Hour, 15*time.Minute)
 	if err != nil {
-		panic(err)
+		return err
 	}
-
-	// Get plot data in bytes
-	bytes, err := heli.Bytes(1000, "svg")
-	if err != nil {
-		panic(err)
-	}
-
-	log.Println("plot data in bytes:", len(bytes))
+	return heli.RenderFile(context.Background(), provider.header.StartTime, heligo.RenderOptions{
+		Width: 1000, Height: 1000, ScaleFactor: 500, Sampling: heligo.MinMax,
+	}, "out.svg")
 }

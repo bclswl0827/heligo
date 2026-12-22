@@ -2,87 +2,117 @@ package heligo
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"time"
 
-	"gonum.org/v1/plot/plotter"
+	"github.com/bclswl0827/heligo/internal/render"
 )
 
-func (h *Helicorder) resampleMaxSamples(in []PlotData, maxSamples int) ([]PlotData, error) {
-	if len(in) == 0 {
-		return nil, errors.New("input slice is empty")
-	}
-	if maxSamples <= 0 {
-		return nil, errors.New("maxSamples must be > 0")
-	}
-
-	n := len(in)
-	if n <= maxSamples {
-		return in, nil
-	}
-
-	out := make([]PlotData, maxSamples)
-	ratio := float64(n-1) / float64(maxSamples-1)
-
-	for i := 0; i < maxSamples; i++ {
-		pos := float64(i) * ratio
-		l := int(pos)
-		if l >= n-1 {
-			out[i] = in[n-1]
-			continue
-		}
-		frac := pos - float64(l)
-
-		timeDelta := in[l+1].Time.Sub(in[l].Time)
-		newTime := in[l].Time.Add(time.Duration(frac * float64(timeDelta)))
-
-		newValue := in[l].Value*(1-frac) + in[l+1].Value*frac
-
-		out[i] = PlotData{
-			Time:  newTime,
-			Value: newValue,
-		}
-	}
-
-	return out, nil
+// The row starts in lossless mode. On overflow, compact its prefix in
+// place, then keep only the current bucket and completed extrema.
+type sample struct {
+	offset  time.Duration
+	value   float64
+	segment int
 }
 
-func (h *Helicorder) getPlotPoints(dataArr []PlotData, maxSamples, currentRow int, scaleFactor float64) (plotter.XYs, error) {
-	dataArr, err := h.resampleMaxSamples(dataArr, maxSamples)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resample data: %w", err)
+type rowSampler struct {
+	xy                      []render.Point
+	output                  []line
+	span                    time.Duration
+	limit, buckets          int
+	points                  []sample
+	means                   []average
+	last                    time.Duration
+	reduced, m4, highFirst  bool
+	bucket                  int
+	first, low, high, final sample
+}
+
+func (s *rowSampler) reset(span time.Duration, opts PlotOptions) {
+	width := 2
+	if opts.Sampling == M4 {
+		width = 4
 	}
+	*s = rowSampler{xy: s.xy, output: s.output, span: span, limit: opts.MaxSamples, buckets: opts.MaxSamples / width,
+		points: s.points[:0], means: s.means[:0], bucket: -1, m4: opts.Sampling == M4}
+}
 
-	// Normalize while constructing the plot points to avoid another full-size
-	// PlotData allocation.
-	avg, err := h.plotDataAverage(dataArr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to normalize data: %w", err)
+func (s *rowSampler) add(offset time.Duration, value float64) error {
+	if offset < 0 || offset >= s.span {
+		return nil
 	}
-	scaleRatio := scaleFactor / math.MaxInt32
-
-	minutesPerRow := int(h.minutesTickSpan.Minutes())
-	minuteSteps := int(time.Hour.Minutes() / h.minutesTickSpan.Minutes())
-	totalRows := minuteSteps * int(h.hoursTickSpan.Hours())
-	currentCarry := (totalRows - currentRow) % minuteSteps
-
-	points := make(plotter.XYs, 0, len(dataArr))
-	for idx := 0; idx < len(dataArr); idx++ {
-		// Check carries to prevent overlapping lines
-		utcTime := dataArr[idx].Time.UTC()
-		calcCarry := utcTime.Minute() / minutesPerRow
-		if calcCarry != currentCarry {
-			continue
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return errors.New("non-finite sample")
+	}
+	if offset < s.last {
+		return errors.New("stream samples must be ordered by time")
+	}
+	if len(s.means) == 0 || offset-s.last >= time.Second {
+		s.means = append(s.means, average{})
+	}
+	s.last = offset
+	segment := len(s.means) - 1
+	s.means[segment].add(value)
+	p := sample{offset, value, segment}
+	if !s.reduced {
+		if s.points == nil {
+			// Allocate lazily so empty rows cost nothing. Cap the initial
+			// reservation for callers setting a very large upper bound.
+			s.points = make([]sample, 0, min(s.limit, 16384))
 		}
-
-		minutes := utcTime.Minute() - calcCarry*minutesPerRow
-		seconds := float64(utcTime.Second()) + float64(utcTime.Nanosecond())/1000000000
-		points = append(points, plotter.XY{
-			X: float64(minutes) + seconds/60,
-			Y: float64(currentRow) + (dataArr[idx].Value-avg)*scaleRatio,
-		})
+		if len(s.points) < s.limit {
+			s.points = append(s.points, p)
+			return nil
+		}
+		raw := s.points
+		s.points = s.points[:0]
+		s.reduced = true
+		// Each closed bucket emits at most as many points as it consumed.
+		for _, v := range raw {
+			s.aggregate(v)
+		}
 	}
+	s.aggregate(p)
+	return nil
+}
 
-	return points, nil
+func (s *rowSampler) aggregate(p sample) {
+	i := int(float64(p.offset) * float64(s.buckets) / float64(s.span))
+	if i != s.bucket {
+		s.flush()
+		s.bucket = i
+		s.first, s.low, s.high = p, p, p
+	}
+	if p.value < s.low.value {
+		s.low = p
+		s.highFirst = true
+	}
+	// Prefer the last equal maximum to preserve flat lines.
+	if p.value >= s.high.value {
+		s.high = p
+		s.highFirst = false
+	}
+	s.final = p
+}
+
+func (s *rowSampler) flush() {
+	if s.bucket < 0 {
+		return
+	}
+	a, b := s.low, s.high
+	if s.highFirst {
+		a, b = b, a
+	}
+	if s.m4 && s.first != a {
+		s.points = append(s.points, s.first)
+	}
+	s.points = append(s.points, a)
+	if a != b {
+		s.points = append(s.points, b)
+	}
+	if s.m4 && s.final != b {
+		s.points = append(s.points, s.final)
+	}
+	s.bucket = -1
 }
